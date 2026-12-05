@@ -4,6 +4,9 @@
 name: GitHub Pages
 on:
   push:
+    # Pages deploys only from the default branch: the github-pages environment refuses other branches,
+    # so a push to a dependabot or feature branch made this check red in 4s on every PR
+    branches: [master]
   workflow_dispatch:
 permissions:
   contents: read

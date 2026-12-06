@@ -84,6 +84,7 @@ declare global { interface Window { google?: GisNamespace } }
 const DICTIONARIES: Record<Locale, Record<string, string>> = {
     en: {
         'header.title': 'Google Sheets Store', 'header.settings': 'Settings', 'header.theme': 'Theme',
+        'header.theme.light': 'Light theme. Click: dark theme', 'header.theme.dark': 'Dark theme. Click: system theme', 'header.theme.systemDark': 'System theme, now dark. Click: light theme', 'header.theme.systemLight': 'System theme, now light. Click: light theme',
         'header.backendToggle.toGoogle': 'Switch to Google Sheets', 'header.backendToggle.toLocal': 'Switch to localStorage', 'header.backendToggle.disconnect': 'Disconnect from Google',
         'settings.title': 'Settings', 'settings.general': 'General',
         'settings.theme': 'Theme', 'settings.theme.light': 'Light', 'settings.theme.dark': 'Dark', 'settings.theme.system': 'System',
@@ -92,7 +93,7 @@ const DICTIONARIES: Record<Locale, Record<string, string>> = {
         'settings.backend': 'Active backend', 'settings.backend.local': 'localStorage', 'settings.backend.google': 'Google Sheets (if connected)',
         'settings.tab.local': 'Local Storage', 'settings.tab.google': 'Google Sheets',
         'settings.scale': 'Table scale',
-        'local.how.title': 'How localStorage works', 'local.how.1': 'Data stays in this browser only.', 'local.how.2': 'No internet required.', 'local.how.3': 'Clearing browser storage deletes records.', 'local.how.4': 'Use Google Sheets for cloud sync.',
+        'local.how.title': 'How localStorage works', 'local.how.1': 'Data stays in this browser only.', 'local.how.2': 'No internet required.', 'local.how.3': 'Clearing browser storage deletes records.', 'local.how.4': 'Use Google Sheets for cloud sync.', 'local.how.theme': 'The sun or moon button shows the theme in use; a click moves light, dark, then system. An A on the icon means Auto: the page follows the system setting.',
         'local.storageKey': 'Key', 'local.recordCount': 'Records', 'local.dataSize': 'Size', 'local.clearAll': 'Clear all records', 'local.quotaError': 'Quota exceeded.',
         'google.setup.title': '📋 How to set up Google Sheets as a datastore',
         'google.setup.step1.title': '1. Create a project in Google Cloud Console', 'google.setup.step1.text': 'Go to console.cloud.google.com and create a new project.',
@@ -126,6 +127,7 @@ const DICTIONARIES: Record<Locale, Record<string, string>> = {
     },
     ru: {
         'header.title': 'Хранилище Google Sheets', 'header.settings': 'Настройки', 'header.theme': 'Тема',
+        'header.theme.light': 'Светлая тема. Нажатие: тёмная тема', 'header.theme.dark': 'Тёмная тема. Нажатие: системная тема', 'header.theme.systemDark': 'Системная тема, сейчас тёмная. Нажатие: светлая тема', 'header.theme.systemLight': 'Системная тема, сейчас светлая. Нажатие: светлая тема',
         'header.backendToggle.toGoogle': 'Переключить на Google Sheets', 'header.backendToggle.toLocal': 'Переключить на localStorage', 'header.backendToggle.disconnect': 'Отключиться от Google',
         'settings.title': 'Настройки', 'settings.general': 'Общие',
         'settings.theme': 'Тема', 'settings.theme.light': 'Светлая', 'settings.theme.dark': 'Тёмная', 'settings.theme.system': 'Системная',
@@ -134,7 +136,7 @@ const DICTIONARIES: Record<Locale, Record<string, string>> = {
         'settings.backend': 'Активный backend', 'settings.backend.local': 'localStorage', 'settings.backend.google': 'Google Sheets (если подключён)',
         'settings.tab.local': 'Local Storage', 'settings.tab.google': 'Google Sheets',
         'settings.scale': 'Масштаб таблицы',
-        'local.how.title': 'Как работает localStorage', 'local.how.1': 'Данные только в этом браузере.', 'local.how.2': 'Интернет не нужен.', 'local.how.3': 'Очистка хранилища удалит записи.', 'local.how.4': 'Используйте Google Sheets для синхронизации.',
+        'local.how.title': 'Как работает localStorage', 'local.how.1': 'Данные только в этом браузере.', 'local.how.2': 'Интернет не нужен.', 'local.how.3': 'Очистка хранилища удалит записи.', 'local.how.4': 'Используйте Google Sheets для синхронизации.', 'local.how.theme': 'Кнопка с солнцем или луной показывает текущую тему; нажатия по кругу: светлая, тёмная, системная. Буква A на значке значит Авто: страница следует настройке системы.',
         'local.storageKey': 'Ключ', 'local.recordCount': 'Записей', 'local.dataSize': 'Размер', 'local.clearAll': 'Очистить всё', 'local.quotaError': 'Квота превышена.',
         'google.setup.title': '📋 Как настроить Google Sheets',
         'google.setup.step1.title': '1. Создайте проект', 'google.setup.step1.text': 'console.cloud.google.com.',
@@ -229,7 +231,30 @@ const sr = (t: string, c: string) => `${qt(t)}!${c}`;
 const em = (e: unknown): string => e instanceof Error ? e.message : typeof e === 'string' ? e : 'Unknown error';
 const byteSize = (s: string) => new Blob([s]).size;
 const fmtBytes = (b: number) => b < 1024 ? `${b} B` : b < 1048576 ? `${(b / 1024).toFixed(1)} KB` : `${(b / 1048576).toFixed(1)} MB`;
-const resolveTheme = (p: ThemePreference): 'light' | 'dark' => p === 'light' || p === 'dark' ? p : (typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+// THEME-START (src/theme-inline.test.js runs this region against the boot script of src/index.html)
+const THEME_PREFS: ThemePreference[] = ['light', 'dark', 'system'];
+const isThemePref = (v: unknown): v is ThemePreference => typeof v === 'string' && THEME_PREFS.indexOf(v as ThemePreference) >= 0;
+// The config record keeps the theme; junk, a missing record or a missing field mean system (same as the boot script)
+const readThemePref = (raw: string | null): ThemePreference => {
+    try {
+        const v = raw ? JSON.parse(raw)?.theme : undefined;
+        return isThemePref(v) ? v : 'system';
+    } catch {
+        return 'system';
+    }
+};
+const isDarkTheme = (p: ThemePreference, systemDark: boolean): boolean => p === 'system' ? systemDark : p === 'dark';
+const systemDarkNow = (): boolean => {
+    try {
+        return typeof window !== 'undefined' && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    } catch {
+        return false;
+    }
+};
+const resolveTheme = (p: ThemePreference): 'light' | 'dark' => isDarkTheme(p, systemDarkNow()) ? 'dark' : 'light';
+// The icon shows the theme in use (sun or moon); the "A" badge marks Auto (stored as system). The title says what a click does
+const themeTitleKey = (p: ThemePreference, systemDark: boolean): string => p === 'light' ? 'header.theme.light' : p === 'dark' ? 'header.theme.dark' : systemDark ? 'header.theme.systemDark' : 'header.theme.systemLight';
+// THEME-END
 const applyTheme = (r: 'light' | 'dark') => {
     document.documentElement.classList.toggle('dark', r === 'dark');
 };
@@ -720,6 +745,7 @@ const SettingsLocalTab: React.FC<{
                 <li>{t('local.how.2')}</li>
                 <li>{t('local.how.3')}</li>
                 <li>{t('local.how.4')}</li>
+                <li>{t('local.how.theme')}</li>
             </ul>
         </div>
         <div
@@ -1072,8 +1098,10 @@ const App: React.FC = () => {
     const [copiedField, setCopiedField] = useState<string|null>(null);
     const [editingId, setEditingId] = useState<string|null>(null);
     const [editingText, setEditingText] = useState('');
-    const resolved = useMemo(() => resolveTheme(config.theme), [config.theme]);
+    const [systemDark, setSystemDark] = useState(systemDarkNow);
+    const resolved = isDarkTheme(config.theme, systemDark) ? 'dark' : 'light';
     const dark = resolved === 'dark';
+    const themeTitle = t(themeTitleKey(config.theme, systemDark));
     const nsid = useMemo(() => nid(config.google.spreadsheetId), [config.google.spreadsheetId]);
     const etab = useMemo(() => config.google.sheetName.trim() || DEFAULT_SHEET, [config.google.sheetName]);
     const showToggle = useMemo(() => Boolean(config.google.clientId.trim() && nsid), [config.google.clientId, nsid]);
@@ -1233,16 +1261,18 @@ const App: React.FC = () => {
 
     useEffect(() => {
         applyTheme(resolved);
+        document.documentElement.dataset.themeMode = config.theme;
         // YouTube parity: also set body bg for dark
         document.body.style.background = dark ? '#020617' : '#f8fafc';
-    }, [resolved, dark]);
+    }, [resolved, dark, config.theme]);
     useEffect(() => {
-        if (config.theme !== 'system') return;
+        // Auto follows the system setting live: the state repaints class, icon, title and body background
         const mq = window.matchMedia('(prefers-color-scheme: dark)');
-        const h = () => applyTheme(resolveTheme('system'));
+        const h = () => setSystemDark(mq.matches);
+        h();
         mq.addEventListener('change', h);
         return () => mq.removeEventListener('change', h);
-    }, [config.theme]);
+    }, []);
     useEffect(() => {
         wc(config);
     }, [config]);
@@ -1593,7 +1623,7 @@ const App: React.FC = () => {
                                 {activeBackend === 'google' && <button type="button" onClick={headerDisconnect} disabled={isSyncing} className={`${tbBtn} text-rose-500 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-900/30 transition disabled:opacity-50`} title={t('header.backendToggle.disconnect')}>🔌</button>}
                                 <button type="button" onClick={headerToggle} disabled={isSyncing} className={`${tbBtn} transition disabled:opacity-50 ${activeBackend === 'google' ? 'bg-emerald-100 dark:bg-emerald-900/40 hover:bg-emerald-200 dark:hover:bg-emerald-800/40 text-emerald-700 dark:text-emerald-300' : (dark ? 'hover:bg-slate-800 text-slate-300' : 'hover:bg-slate-100 text-slate-600')}`} title={activeBackend === 'google' ? t('header.backendToggle.toLocal') : t('header.backendToggle.toGoogle')}>{activeBackend === 'google' ? '☁️' : '💾'}</button>
                             </>)}
-                            <button onClick={cycleTheme} title={t('header.theme')} className={`${tbBtn} ${dark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>{config.theme === 'system' ? <IconMonitor/> : dark ? <IconMoon/> : <IconSun/>}</button>
+                            <button type="button" onClick={cycleTheme} title={themeTitle} aria-label={themeTitle} data-theme-button={config.theme} className={`${tbBtn} relative ${dark ? 'hover:bg-slate-800' : 'hover:bg-slate-100'}`}>{dark ? <IconMoon/> : <IconSun/>}{config.theme === 'system' && <span data-auto aria-hidden="true" className="pointer-events-none absolute right-0.5 top-0 text-[8px] font-bold leading-none">A</span>}</button>
                         </div>
                     </div>
                     {/* Debug Console — YouTube parity */}

@@ -2,7 +2,7 @@
 // against a fake in-memory Sheets client. No network, no real Google account.
 const {readFileSync} = require('node:fs');
 const path = require('node:path');
-const {stripTypeScriptTypes} = require('node:module');
+const {stripTypeScriptTypes} = require('./strip-types');
 
 const source = readFileSync(path.join(__dirname, 'main.tsx'), 'utf8');
 // From the fetch wrapper (gf) through createGoogleDS: every Sheets helper and the retry wrapper.

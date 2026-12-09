@@ -2,7 +2,7 @@
 // and every system setting. Same shape as token-retry.test.js: the real helpers are cut out of main.tsx.
 const {readFileSync} = require('node:fs');
 const path = require('node:path');
-const {stripTypeScriptTypes} = require('node:module');
+const {stripTypeScriptTypes} = require('./strip-types');
 
 const source = readFileSync(path.join(__dirname, 'main.tsx'), 'utf8');
 const html = readFileSync(path.join(__dirname, 'index.html'), 'utf8');

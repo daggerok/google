@@ -778,7 +778,7 @@ const ConfirmDialog: React.FC<ConfirmRequest & { cancel: string; onClose: () => 
         if (ref.current && !ref.current.open) ref.current.showModal();
     }, []);
     return (<dialog ref={ref} onClose={onClose} onKeyDown={e => e.stopPropagation()}
-                    className="m-auto w-[calc(100%-2rem)] max-w-sm rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 text-slate-800 dark:text-slate-200 shadow-xl backdrop:bg-slate-950/50">
+                    className="m-auto w-[calc(100%-2rem)] max-w-sm select-none rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 text-slate-800 dark:text-slate-200 shadow-xl backdrop:bg-slate-950/50">
         <h2 className="text-sm font-bold">{title}</h2>
         {lines.map((l, i) => <p key={i} className="mt-2 text-sm text-slate-600 dark:text-slate-400 break-words line-clamp-4">{l}</p>)}
         <div className="mt-4 flex justify-end gap-2">

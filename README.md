@@ -123,6 +123,7 @@ In the app settings:
 - paste the **OAuth Client ID**
 - provide a **Spreadsheet ID** or full spreadsheet URL
 - choose the target sheet tab name
+- press **Attach spreadsheet**: until then nothing is read from or written to the document. A tab whose first row holds other data is refused, not overwritten
 - or create a new spreadsheet directly from the app
 
 ## Security notes

@@ -34,8 +34,9 @@
  *    - gTokRef memory-only token, revoke on disconnect
  *    - 401 after the ~1 h token expiry: withTokenRetry renews once (silent prompt:'' via refreshToken, concurrent 401s share one request) and retries the operation once; a second 401 surfaces as before
  *    - isGoogleReady = isAuthed && token && nid(spreadsheetId)
- *    - zero-click auto-ensure: es() + reload when isGoogleReady changes (mirrors YouTube ensureVideoTab + readVideosFromSheet)
- *    - Auto-ensure after successful auth (setTimeout 300ms) + immediate load, matching YouTube's post-auth tab ensure.
+ *    - zero-click auto-ensure: openSheet() (es() + list) when isGoogleReady changes and Google is the chosen backend (mirrors YouTube ensureVideoTab + readVideosFromSheet)
+ *    - Spreadsheet id and tab name are drafts in the settings tab; "Attach spreadsheet" or "Create new" applies them, typing never calls the API
+ *    - es() writes the headers only into an A1:D1 that is empty or already ours; a tab with another first row is refused, not overwritten
  *    - saveGsConfig equivalent via wc(config) persisting lastAccountEmail.
  * 7. [Loading States] isLoading (boot), syncCount (progress bar), gsSyncing (YouTube parity naming via syncCount).
  * 8. [Header Backend Toggle] 💾/☁️ + 🔌 + ⚙️ + 🐛 debug + 🔄 reload + 🔍 search toggle (YouTube tbBtn grid).
@@ -49,6 +50,8 @@
  *     - Cmd+R / Ctrl+R / F5: reload data from active backend (prevent default).
  * 15. [Debug] ?debug=true + showDebug console with logs table (YouTube parity), plus DEBUG details JSON.
  * 16. [Copy & Mask] maskEmail, copyToClipboard with ✅ feedback (YouTube parity for Client ID / Spreadsheet ID / Email).
+ *     Deletes ask first (ConfirmDialog) and are disabled during a sync; "Clear all records" clears the storage named on its own tab.
+ *     A row without an id is changed only while it still holds the text the user saw (expectedText).
  * 17. [Scale Slider] sliderToScale 0.7-1.5 via DEFAULT_SCALE_SLIDER=50, table font sizes tblFs/tblHFs/tblCellPy (YouTube exact).
  * ============================================================================
  */
@@ -68,7 +71,7 @@ type InputMode = 'add' | 'search';
 type AppRecord = { id: string; text: string; createdAt: string; updatedAt: string };
 type GoogleConfig = { clientId: string; spreadsheetId: string; spreadsheetUrl: string; sheetName: string; lastAccountEmail: string };
 type AppConfig = { locale: Locale; theme: ThemePreference; preferredBackend: BackendMode; localStorageKey: string; settingsOpen: boolean; settingsTab: 'local' | 'google'; google: GoogleConfig; pageSize: number; scaleSlider?: number; sortConfig?: { key: string; direction: 'asc' | 'desc' }; filters?: Record<string, string> };
-type DataStore = { list: () => Promise<AppRecord[]>; add: (text: string) => Promise<AppRecord>; update: (id: string, text: string) => Promise<void>; remove: (id: string) => Promise<void>; clear: () => Promise<void> };
+type DataStore = { list: () => Promise<AppRecord[]>; add: (text: string) => Promise<AppRecord>; update: (id: string, text: string, expectedText?: string) => Promise<void>; remove: (id: string, expectedText?: string) => Promise<void>; clear: () => Promise<void> };
 type Toast = { id: string; message: string; detail?: string; level: 'error' | 'info' | 'warn'; expanded?: boolean; dismissing?: boolean };
 type LogEntry = { id: string; msg: string; ts: string };
 type GisTokenResponse = { access_token?: string; error?: string };
@@ -95,6 +98,11 @@ const DICTIONARIES: Record<Locale, Record<string, string>> = {
         'settings.scale': 'Table scale',
         'local.how.title': 'How localStorage works', 'local.how.1': 'Data stays in this browser only.', 'local.how.2': 'No internet required.', 'local.how.3': 'Clearing browser storage deletes records.', 'local.how.4': 'Use Google Sheets for cloud sync.', 'local.how.theme': 'The sun or moon button shows the theme in use; a click moves light, dark, then system. An A on the icon means Auto: the page follows the system setting.',
         'local.storageKey': 'Key', 'local.recordCount': 'Records', 'local.dataSize': 'Size', 'local.clearAll': 'Clear all records', 'local.quotaError': 'Quota exceeded.',
+        'confirm.delete.title': 'Delete this record?', 'confirm.clear.title': 'Delete all records?', 'confirm.count': 'Records: {n}',
+        'confirm.where.local': 'Storage: localStorage, key {name}', 'confirm.where.google': 'Storage: Google Sheets, tab {name}',
+        'google.draft.hint': 'Not applied yet. Press "Attach spreadsheet" to use it.',
+        'google.error.foreignHeaders': 'The first row of tab "{tab}" holds other data, so the tab was not changed. Choose another tab name.',
+        'google.error.rowChanged': 'The sheet has changed since it was loaded, nothing was written. Reload and try again.',
         'google.setup.title': '📋 How to set up Google Sheets as a datastore',
         'google.setup.step1.title': '1. Create a project in Google Cloud Console', 'google.setup.step1.text': 'Go to console.cloud.google.com and create a new project.',
         'google.setup.step2.title': '2. Enable Google Sheets API', 'google.setup.step2.text': 'Search "Google Sheets API" and click Enable.', 'google.setup.step2.fallback': 'If error, run in Cloud Shell:',
@@ -138,6 +146,11 @@ const DICTIONARIES: Record<Locale, Record<string, string>> = {
         'settings.scale': 'Масштаб таблицы',
         'local.how.title': 'Как работает localStorage', 'local.how.1': 'Данные только в этом браузере.', 'local.how.2': 'Интернет не нужен.', 'local.how.3': 'Очистка хранилища удалит записи.', 'local.how.4': 'Используйте Google Sheets для синхронизации.', 'local.how.theme': 'Кнопка с солнцем или луной показывает текущую тему; нажатия по кругу: светлая, тёмная, системная. Буква A на значке значит Авто: страница следует настройке системы.',
         'local.storageKey': 'Ключ', 'local.recordCount': 'Записей', 'local.dataSize': 'Размер', 'local.clearAll': 'Очистить всё', 'local.quotaError': 'Квота превышена.',
+        'confirm.delete.title': 'Удалить эту запись?', 'confirm.clear.title': 'Удалить все записи?', 'confirm.count': 'Записей: {n}',
+        'confirm.where.local': 'Хранилище: localStorage, ключ {name}', 'confirm.where.google': 'Хранилище: Google Sheets, вкладка {name}',
+        'google.draft.hint': 'Ещё не применено. Нажмите «Подключить документ».',
+        'google.error.foreignHeaders': 'В первой строке вкладки «{tab}» другие данные, поэтому вкладка не изменена. Выберите другое имя вкладки.',
+        'google.error.rowChanged': 'Таблица изменилась после загрузки, ничего не записано. Обновите данные и повторите.',
         'google.setup.title': '📋 Как настроить Google Sheets',
         'google.setup.step1.title': '1. Создайте проект', 'google.setup.step1.text': 'console.cloud.google.com.',
         'google.setup.step2.title': '2. Включите Google Sheets API', 'google.setup.step2.text': 'Найдите и включите.', 'google.setup.step2.fallback': 'При ошибке:',
@@ -290,7 +303,10 @@ const rc = (): AppConfig => {
         const r = localStorage.getItem(APP_CONFIG_KEY);
         if (!r) return {...DC};
         const p = jp<Partial<AppConfig>>(r, {});
-        return {...DC, ...p, google: {...DC.google, ...(p.google ?? {})}, scaleSlider: (p as any).scaleSlider ?? DC.scaleSlider, sortConfig: (p as any).sortConfig ?? DC.sortConfig, filters: (p as any).filters ?? DC.filters};
+        const google = {...DC.google, ...(p.google ?? {})};
+        // Older versions could leave a "create" placeholder here instead of an id.
+        if (google.spreadsheetId.startsWith('__CREATE__')) google.spreadsheetId = '';
+        return {...DC, ...p, google, scaleSlider: (p as any).scaleSlider ?? DC.scaleSlider, sortConfig: (p as any).sortConfig ?? DC.sortConfig, filters: (p as any).filters ?? DC.filters};
     } catch {
         return {...DC};
     }
@@ -302,17 +318,18 @@ const wc = (c: AppConfig) => {
     }
 };
 
+const readLocalRecords = (key: string): AppRecord[] => {
+    try {
+        const r = localStorage.getItem(key);
+        if (!r) return [];
+        const a = jp<unknown[]>(r, []);
+        return Array.isArray(a) ? a.filter((x): x is AppRecord => !!x && typeof x === 'object' && typeof (x as any).id === 'string' && typeof (x as any).text === 'string') : [];
+    } catch {
+        return [];
+    }
+};
 const createLocalDS = (key: string, onQuota?: () => void): DataStore => {
-    const ra = (): AppRecord[] => {
-        try {
-            const r = localStorage.getItem(key);
-            if (!r) return [];
-            const a = jp<unknown[]>(r, []);
-            return Array.isArray(a) ? a.filter((x): x is AppRecord => !!x && typeof x === 'object' && typeof (x as any).id === 'string' && typeof (x as any).text === 'string') : [];
-        } catch {
-            return [];
-        }
-    };
+    const ra = () => readLocalRecords(key);
     const wa = (recs: AppRecord[]) => {
         try {
             localStorage.setItem(key, JSON.stringify(recs));
@@ -443,16 +460,32 @@ const withTokenRetry = <T, >(tRef: { current: string | null }, refresh: () => Pr
 };
 const sa = <T, >(p: string, tok: string, i?: RequestInit) => gf<T>(`${SHEETS_API}${p}`, tok, i);
 const fp = async (tok: string) => gf<{ email?: string }>(USERINFO, tok);
+// Errors the app explains in the user's language, see showErr.
+type SheetErrorCode = 'foreign-headers' | 'row-changed';
+const sheetError = (code: SheetErrorCode, msg: string, tab = ''): Error => Object.assign(new Error(msg), {code, tab});
+const sheetErrorCode = (e: unknown) => (e as { code?: unknown } | null)?.code;
+// ours: the four headers are there; free: every cell is empty or already ours; foreign: somebody's data, never overwritten.
+const headerState = (row: string[]): 'ours' | 'free' | 'foreign' => {
+    const cells = SHEET_HEADERS.map((_, i) => String(row[i] ?? '').trim());
+    if (cells.every((c, i) => c === SHEET_HEADERS[i])) return 'ours';
+    return cells.every((c, i) => !c || c.toLowerCase() === SHEET_HEADERS[i].toLowerCase()) ? 'free' : 'foreign';
+};
+// Makes sure the tab exists and has the headers. A tab whose first row holds other data is refused before any write.
 const es = async (tok: string, sid: string, tab: string) => {
     const id = nid(sid);
     const t = tab.trim() || DEFAULT_SHEET;
     if (!id) throw new Error('No sheet ID');
+    const hr = sr(t, 'A1:D1');
     const m = await sa<{ sheets?: { properties?: { title?: string } }[] }>(`/spreadsheets/${id}`, tok);
-    if (!(m.sheets ?? []).some(s => s.properties?.title === t)) await sa(`/spreadsheets/${id}:batchUpdate`, tok, {
+    if ((m.sheets ?? []).some(s => s.properties?.title === t)) {
+        const h = await sa<{ values?: string[][] }>(`/spreadsheets/${id}/values/${encodeURIComponent(hr)}`, tok);
+        const state = headerState(h.values?.[0] ?? []);
+        if (state === 'ours') return;
+        if (state === 'foreign') throw sheetError('foreign-headers', `Tab ${t} has other data in A1:D1`, t);
+    } else await sa(`/spreadsheets/${id}:batchUpdate`, tok, {
         method: 'POST',
         body: JSON.stringify({requests: [{addSheet: {properties: {title: t}}}]})
     });
-    const hr = sr(t, 'A1:D1');
     await sa(`/spreadsheets/${id}/values/${encodeURIComponent(hr)}?valueInputOption=RAW`, tok, {
         method: 'PUT',
         body: JSON.stringify({range: hr, majorDimension: 'ROWS', values: [Array.from(SHEET_HEADERS)]})
@@ -496,16 +529,19 @@ const asr = async (tok: string, sid: string, tab: string, rec: AppRecord) => {
 };
 // Row-level writes: update rewrites one row, remove deletes one row, nothing else is touched.
 // The row is located right before the write by re-reading A2:D, never by a cached index.
-const findSheetRow = async (tok: string, id: string, t: string, rid: string) => {
+// The id of a row without an id is only its place, so such a row must still hold the text the user saw.
+const findSheetRow = async (tok: string, id: string, t: string, rid: string, expectedText?: string) => {
     const r = await sa<{ values?: string[][] }>(`/spreadsheets/${id}/values/${encodeURIComponent(sr(t, 'A2:D'))}`, tok);
     const rows = r.values ?? [];
     const i = rows.findIndex((row, k) => rowId(row, k + 2) === rid);
-    return i === -1 ? null : {sheetRow: i + 2, row: rows[i]};
+    if (i === -1) return null;
+    if (!(rows[i][0] ?? '').trim() && expectedText !== undefined && (rows[i][1] ?? '') !== expectedText) throw sheetError('row-changed', `Row ${i + 2} has changed`);
+    return {sheetRow: i + 2, row: rows[i]};
 };
-const usr = async (tok: string, sid: string, tab: string, rid: string, text: string) => {
+const usr = async (tok: string, sid: string, tab: string, rid: string, text: string, expectedText?: string) => {
     const id = nid(sid);
     const t = tab.trim() || DEFAULT_SHEET;
-    const found = await findSheetRow(tok, id, t, rid);
+    const found = await findSheetRow(tok, id, t, rid, expectedText);
     if (!found) throw new Error('Not found');
     // Column A stays as is: a row without an id keeps its row-based fallback id.
     const rr = sr(t, `B${found.sheetRow}:D${found.sheetRow}`);
@@ -514,7 +550,7 @@ const usr = async (tok: string, sid: string, tab: string, rid: string, text: str
         body: JSON.stringify({range: rr, majorDimension: 'ROWS', values: [[text, found.row[2] ?? '', now()]]})
     });
 };
-const dsr = async (tok: string, sid: string, tab: string, rid: string) => {
+const dsr = async (tok: string, sid: string, tab: string, rid: string, expectedText?: string) => {
     const id = nid(sid);
     const t = tab.trim() || DEFAULT_SHEET;
     const m = await sa<{ sheets?: { properties?: { sheetId?: number; title?: string } }[] }>(`/spreadsheets/${id}?fields=sheets.properties(sheetId,title)`, tok);
@@ -522,7 +558,7 @@ const dsr = async (tok: string, sid: string, tab: string, rid: string) => {
     if (!tabMeta) throw new Error(`No tab ${t}`);
     // The first tab usually has sheetId 0; treat an omitted id as that default.
     const sheetId = tabMeta.properties?.sheetId ?? 0;
-    const found = await findSheetRow(tok, id, t, rid);
+    const found = await findSheetRow(tok, id, t, rid, expectedText);
     if (!found) return;
     await sa(`/spreadsheets/${id}:batchUpdate`, tok, {
         method: 'POST',
@@ -548,8 +584,8 @@ const createGoogleDS = (tRef: React.MutableRefObject<string | null>, sid: string
             const r: AppRecord = {id: uid(), text, createdAt: now(), updatedAt: now()};
             await run(tok => asr(tok, id, t, r));
             return r;
-        }, update: async (rid, text) => run(tok => usr(tok, id, t, rid, text)),
-        remove: async (rid) => run(tok => dsr(tok, id, t, rid)),
+        }, update: async (rid, text, expectedText) => run(tok => usr(tok, id, t, rid, text, expectedText)),
+        remove: async (rid, expectedText) => run(tok => dsr(tok, id, t, rid, expectedText)),
         clear: async () => run(tok => csr(tok, id, t))
     };
 };
@@ -722,21 +758,57 @@ const ThemeToggle: React.FC<{ theme: ThemePreference; onCycle: () => void; t: (k
 // SETTINGS (YouTube parity styled)
 // ============================================================================
 
+const ClearAllButton: React.FC<{ onClick: () => void; disabled: boolean; label: string }> = ({onClick, disabled, label}) => (
+    <button type="button" onClick={onClick} disabled={disabled}
+            className="inline-flex items-center gap-2 rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-800 px-4 py-2 text-sm font-medium text-rose-700 dark:text-rose-400 transition hover:bg-rose-50 dark:hover:bg-rose-900/20 disabled:cursor-not-allowed disabled:opacity-50">
+        <IconTrash/>{label}</button>);
+
+interface ConfirmRequest {
+    title: string;
+    lines: string[];
+    action: string;
+    onConfirm: () => void;
+}
+
+// Asks before anything is deleted. A click outside does not close it, and the confirm button ignores the second
+// click of a double click, so a double click on a trash icon can neither confirm nor dismiss the question.
+const ConfirmDialog: React.FC<ConfirmRequest & { cancel: string; onClose: () => void }> = ({title, lines, action, cancel, onConfirm, onClose}) => {
+    const ref = useRef<HTMLDialogElement>(null);
+    useEffect(() => {
+        if (ref.current && !ref.current.open) ref.current.showModal();
+    }, []);
+    return (<dialog ref={ref} onClose={onClose} onKeyDown={e => e.stopPropagation()}
+                    className="m-auto w-[calc(100%-2rem)] max-w-sm select-none rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 p-5 text-slate-800 dark:text-slate-200 shadow-xl backdrop:bg-slate-950/50">
+        <h2 className="text-sm font-bold">{title}</h2>
+        {lines.map((l, i) => <p key={i} className="mt-2 text-sm text-slate-600 dark:text-slate-400 break-words line-clamp-4">{l}</p>)}
+        <div className="mt-4 flex justify-end gap-2">
+            <button type="button" onClick={onClose}
+                    className="rounded-lg border border-slate-300 dark:border-slate-600 px-4 py-2 text-sm font-medium transition hover:bg-slate-50 dark:hover:bg-slate-800">{cancel}</button>
+            <button type="button" data-confirm onClick={e => {
+                if (e.detail > 1) return;
+                onClose();
+                onConfirm();
+            }} className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-rose-500">{action}</button>
+        </div>
+    </dialog>);
+};
+
 const SettingsLocalTab: React.FC<{
     config: AppConfig;
-    recordCount: number;
     onClearData: () => void;
     isSyncing: boolean;
     t: (k: string) => string
-}> = ({config, recordCount, onClearData, isSyncing, t}) => {
-    const ds = useMemo(() => {
+}> = ({config, onClearData, isSyncing, t}) => {
+    // This tab is about localStorage only, whatever backend is active, so it counts the local records itself.
+    const recordCount = readLocalRecords(config.localStorageKey).length;
+    const ds = (() => {
         try {
             const r = localStorage.getItem(config.localStorageKey);
             return r ? fmtBytes(byteSize(r)) : '0 B';
         } catch {
             return '?';
         }
-    }, [config.localStorageKey, recordCount]);
+    })();
     return (<div className="space-y-4 animate-fade-in">
         <div className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-4">
             <h3 className="text-sm font-semibold text-slate-800 dark:text-slate-200 mb-2">{t('local.how.title')}</h3>
@@ -762,9 +834,7 @@ const SettingsLocalTab: React.FC<{
                 <div className="text-sm font-semibold text-slate-800 dark:text-slate-200">{ds}</div>
             </div>
         </div>
-        <button type="button" onClick={onClearData} disabled={isSyncing || recordCount === 0}
-                className="inline-flex items-center gap-2 rounded-lg border border-rose-300 dark:border-rose-700 bg-white dark:bg-slate-800 px-4 py-2 text-sm font-medium text-rose-700 dark:text-rose-400 transition hover:bg-rose-50 dark:hover:bg-rose-900/20 disabled:cursor-not-allowed disabled:opacity-50">
-            <IconTrash/>{t('local.clearAll')}</button>
+        <ClearAllButton onClick={onClearData} disabled={isSyncing || recordCount === 0} label={t('local.clearAll')}/>
     </div>);
 };
 
@@ -776,8 +846,10 @@ const SettingsGoogleTab: React.FC<{
     onCfg: (p: Partial<GoogleConfig>) => void;
     onConnect: () => void;
     onDisconnect: () => void;
-    onAttach: () => void;
-    onCreate: () => void;
+    onAttach: (sid: string, tab: string) => void;
+    onCreate: (title: string, tab: string) => void;
+    recordCount: number;
+    onClearSheet?: () => void;
     onToGoogle: () => void;
     onToLocal: () => void;
     t: (k: string) => string;
@@ -795,6 +867,8 @@ const SettingsGoogleTab: React.FC<{
           onDisconnect,
           onAttach,
           onCreate,
+          recordCount,
+          onClearSheet,
           onToGoogle,
           onToLocal,
           t,
@@ -806,6 +880,14 @@ const SettingsGoogleTab: React.FC<{
     const [nt, setNt] = useState(t('google.defaultDocTitle'));
     const hc = Boolean(config.google.clientId.trim());
     const hs = Boolean(nid(config.google.spreadsheetId));
+    // Drafts: typing changes only these. The config (and with it every API call) changes on "Attach spreadsheet" or "Create new".
+    const [sidDraft, setSidDraft] = useState(config.google.spreadsheetId);
+    const [tabDraft, setTabDraft] = useState(config.google.sheetName);
+    useEffect(() => setSidDraft(config.google.spreadsheetId), [config.google.spreadsheetId]);
+    useEffect(() => setTabDraft(config.google.sheetName), [config.google.sheetName]);
+    const draftId = nid(sidDraft);
+    const draftTab = tabDraft.trim() || DEFAULT_SHEET;
+    const pending = draftId !== nid(config.google.spreadsheetId) || draftTab !== (config.google.sheetName.trim() || DEFAULT_SHEET);
     const connected = isAuthed && hs;
     const bp = 'inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 px-3 py-2 text-xs font-medium text-white dark:text-slate-900 transition hover:bg-slate-800 dark:hover:bg-slate-200 disabled:cursor-not-allowed disabled:opacity-50';
     const bs = 'inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 transition hover:bg-slate-50 dark:hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50';
@@ -907,39 +989,41 @@ const SettingsGoogleTab: React.FC<{
                 <label className="text-xs font-medium text-slate-600 dark:text-slate-400">{t('google.spreadsheetId')}</label>
                 <span className="flex items-center gap-1">
                     <button type="button" onClick={() => setShowSpreadsheetId(!showSpreadsheetId)} className="text-xs px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800" title={showSpreadsheetId ? "Hide" : "Show"}>{showSpreadsheetId ? "👁️" : "👁️‍🗨️"}</button>
-                    <button type="button" onClick={() => onCopy(config.google.spreadsheetId, 'spreadsheetId')} className="text-xs px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800" title="Copy">{copiedField === 'spreadsheetId' ? "✅" : "📋"}</button>
+                    <button type="button" onClick={() => onCopy(sidDraft, 'spreadsheetId')} className="text-xs px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800" title="Copy">{copiedField === 'spreadsheetId' ? "✅" : "📋"}</button>
                 </span>
             </div>
-            <input type={showSpreadsheetId ? "text" : "password"} value={config.google.spreadsheetId} onChange={e => onCfg({spreadsheetId: e.target.value})}
+            <input type={showSpreadsheetId ? "text" : "password"} value={sidDraft} onChange={e => setSidDraft(e.target.value)} data-field="spreadsheetId"
                    placeholder={t('google.spreadsheetId.placeholder')}
                    className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-xs font-mono text-slate-800 dark:text-slate-200 placeholder-slate-400 outline-none focus:border-emerald-500 transition"/>
         </div>
         <div>
             <label className="mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400">{t('google.sheetName')}</label>
-            <input type="text" value={config.google.sheetName} onChange={e => onCfg({sheetName: e.target.value})}
+            <input type="text" value={tabDraft} onChange={e => setTabDraft(e.target.value)} data-field="sheetName"
                    placeholder={DEFAULT_SHEET}
                    className="w-full rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 outline-none focus:border-emerald-500 transition"/>
             <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-1">Tab name inside spreadsheet. Auto-created if missing.</div>
+            {pending && <div className="text-[10px] font-medium text-amber-600 dark:text-amber-400 mt-1">{t('google.draft.hint')}</div>}
         </div>
         <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={onAttach} disabled={isSyncing || !hc || !hs} className={bp}>{t('google.btn.attachSheet')}</button>
+            <button type="button" onClick={() => onAttach(draftId, draftTab)} disabled={isSyncing || !hc || !draftId} className={bp}>{t('google.btn.attachSheet')}</button>
             <div className="flex items-center gap-2 flex-1 min-w-[200px]">
                 <input type="text" value={nt} onChange={e => setNt(e.target.value)}
                        placeholder={t('google.newSheetTitle.placeholder')}
                        className="flex-1 rounded-lg border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-800 px-3 py-2 text-xs text-slate-800 dark:text-slate-200 outline-none focus:border-emerald-500 transition"/>
-                <button type="button" onClick={() => { const v = nt.trim() || t('google.defaultDocTitle'); onCfg({spreadsheetId: `__CREATE__${v}`}); setTimeout(() => onCreate(), 50); }} disabled={isSyncing || !hc} className={bs}>{t('google.btn.createSheet')}</button>
+                <button type="button" onClick={() => onCreate(nt.trim() || t('google.defaultDocTitle'), draftTab)} disabled={isSyncing || !hc} className={bs}>{t('google.btn.createSheet')}</button>
             </div>
         </div>
         <div className="flex flex-wrap gap-2">
             <button type="button" disabled={isSyncing || !hs} onClick={onToGoogle} className={bp}>{t('google.btn.switchToGoogle')}</button>
             <button type="button" disabled={isSyncing} onClick={onToLocal} className={bs}>{t('google.btn.switchToLocal')}</button>
         </div>
-        {nid(config.google.spreadsheetId) && !config.google.spreadsheetId.startsWith('__CREATE__') && <div
+        {hs && <div
             className="rounded-xl border border-emerald-200 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-900/20 p-3">
             <div className="font-medium text-emerald-800 dark:text-emerald-200 mb-1 text-xs">{t('google.connectedDoc')}</div>
             <a href={surl(nid(config.google.spreadsheetId))} target="_blank" rel="noreferrer"
                className="text-xs text-emerald-700 dark:text-emerald-300 underline break-all">{surl(nid(config.google.spreadsheetId))}</a>
         </div>}
+        {onClearSheet && <ClearAllButton onClick={onClearSheet} disabled={isSyncing || recordCount === 0} label={t('local.clearAll')}/>}
         <div
             className="rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50 p-3 text-xs text-slate-600 dark:text-slate-400">
             <div className="font-medium text-slate-700 dark:text-slate-200 mb-1">{t('google.headers.info')}</div>
@@ -960,8 +1044,9 @@ const SettingsPanel: React.FC<{
     email: string;
     onConnect: () => void;
     onDisconnect: () => void;
-    onAttach: () => void;
-    onCreate: () => void;
+    onAttach: (sid: string, tab: string) => void;
+    onCreate: (title: string, tab: string) => void;
+    onClearSheet?: () => void;
     onToGoogle: () => void;
     onToLocal: () => void;
     t: (k: string) => string;
@@ -983,6 +1068,7 @@ const SettingsPanel: React.FC<{
           onDisconnect,
           onAttach,
           onCreate,
+          onClearSheet,
           onToGoogle,
           onToLocal,
           t,
@@ -1051,9 +1137,10 @@ const SettingsPanel: React.FC<{
                 <IconSheet className="shrink-0"/>}{t(`settings.tab.${tab}`)}</button>)}</div>
         </div>
         <div className="px-5 py-4 themed-scroll max-h-[60vh] overflow-y-auto">{c.settingsTab === 'local' ?
-            <SettingsLocalTab config={c} recordCount={rc2} onClearData={onClearData} isSyncing={isSyncing} t={t}/> :
+            <SettingsLocalTab config={c} onClearData={onClearData} isSyncing={isSyncing} t={t}/> :
             <SettingsGoogleTab config={c} isAuthed={isAuthed} email={email} isSyncing={isSyncing} onCfg={gcfg}
                                onConnect={onConnect} onDisconnect={onDisconnect} onAttach={onAttach} onCreate={onCreate}
+                               recordCount={rc2} onClearSheet={onClearSheet}
                                onToGoogle={onToGoogle} onToLocal={onToLocal} t={t}
                                showClientId={showClientId} setShowClientId={setShowClientId}
                                showSpreadsheetId={showSpreadsheetId} setShowSpreadsheetId={setShowSpreadsheetId}
@@ -1098,6 +1185,9 @@ const App: React.FC = () => {
     const [copiedField, setCopiedField] = useState<string|null>(null);
     const [editingId, setEditingId] = useState<string|null>(null);
     const [editingText, setEditingText] = useState('');
+    // The text the edit started from: a row without an id is written only while it still holds it.
+    const [editingFrom, setEditingFrom] = useState('');
+    const [ask, setAsk] = useState<ConfirmRequest | null>(null);
     const [systemDark, setSystemDark] = useState(systemDarkNow);
     const resolved = isDarkTheme(config.theme, systemDark) ? 'dark' : 'light';
     const dark = resolved === 'dark';
@@ -1124,7 +1214,7 @@ const App: React.FC = () => {
     const hR = dark ? 'hover:bg-slate-700/20' : 'hover:bg-slate-50';
     const scCls = dark ? 'dark-scroll' : 'light-scroll';
     const tbBtn = 'w-full md:w-9 h-9 rounded-lg border-0 bg-transparent transition-all flex items-center justify-center disabled:opacity-40 text-base';
-    const iconBtn = 'w-7 h-7 rounded-md border-0 bg-transparent flex items-center justify-center text-xs transition-all active:scale-95 flex-shrink-0';
+    const iconBtn = 'w-7 h-7 rounded-md border-0 bg-transparent flex items-center justify-center text-xs transition-all active:scale-95 flex-shrink-0 disabled:opacity-40 disabled:cursor-not-allowed';
 
     const activeBackend = useMemo<BackendMode>(() => {
         if (config.preferredBackend === 'google' && isAuthed && nsid) return 'google';
@@ -1170,6 +1260,19 @@ const App: React.FC = () => {
         return p;
     }, [log]);
     const withAuth = useCallback(<T, >(op: (tok: string) => Promise<T>) => withTokenRetry(tokRef, refreshToken, op), [refreshToken]);
+    // The one way to start using a tab: headers and tab first, then the rows. Calls for the same tab that overlap share one run.
+    const opening = useRef(new Map<string, Promise<AppRecord[]>>());
+    const openSheet = useCallback((sid: string, tab: string): Promise<AppRecord[]> => {
+        const key = `${sid}|${tab}`;
+        const running = opening.current.get(key);
+        if (running) return running;
+        const p = (async () => {
+            await withAuth(tok => es(tok, sid, tab));
+            return createGoogleDS(tokRef, sid, tab, refreshToken).list();
+        })().finally(() => opening.current.delete(key));
+        opening.current.set(key, p);
+        return p;
+    }, [withAuth, refreshToken]);
 
     const onQuota = useCallback(() => addToast(t('local.quotaError'), 'error'), []);
     const dataStore: DataStore = useMemo(() => activeBackend === 'google' ? createGoogleDS(tokRef, nsid, etab, refreshToken) : createLocalDS(config.localStorageKey, onQuota), [activeBackend, config.localStorageKey, nsid, etab, onQuota, refreshToken]);
@@ -1243,7 +1346,10 @@ const App: React.FC = () => {
         expanded: !t2.expanded
     } : t2)), []);
     const showErr = useCallback((e: unknown, msg?: string) => {
-        const m = msg || em(e);
+        const code = sheetErrorCode(e);
+        const known = code === 'foreign-headers' ? tTextRef.current('google.error.foreignHeaders').replace('{tab}', () => (e as { tab?: string }).tab ?? '')
+            : code === 'row-changed' ? tTextRef.current('google.error.rowChanged') : undefined;
+        const m = msg || known || em(e);
         const d = msg ? em(e) : undefined;
         addToast(m, 'error', d);
         log(`❌ ${m}${d ? ': '+d : ''}`);
@@ -1312,20 +1418,8 @@ const App: React.FC = () => {
             setGEmail(config.google.lastAccountEmail);
             log(`✅ Connected (email fetch failed, using cached)`);
         }
-        // YouTube parity: auto-ensure tab after auth (300ms)
-        setTimeout(async () => {
-            if (tokRef.current) {
-                try {
-                    await withAuth(tok => es(tok, nsid, etab));
-                    log(`✅ Tab ensured: ${etab}`);
-                    const gr = await createGoogleDS(tokRef, nsid, etab, refreshToken).list();
-                    setRecords(gr);
-                    log(`☁️ Loaded ${gr.length} records from ${etab}`);
-                } catch (e) { dbg('post-auth ensure failed', e); }
-            }
-        }, 300);
         return tok;
-    }, [config.google.clientId, config.google.lastAccountEmail, etab, nsid, t, log, withAuth, refreshToken]);
+    }, [config.google.clientId, config.google.lastAccountEmail, t, log]);
     const dropAuth = useCallback(() => {
         if (tokRef.current && window.google?.accounts?.oauth2?.revoke) window.google.accounts.oauth2.revoke(tokRef.current, () => {
         });
@@ -1351,7 +1445,7 @@ const App: React.FC = () => {
                         silentAttemptedRef.current = true;
                         try {
                             await doAuth(false);
-                            const gr = await createGoogleDS(tokRef, nsid, etab, refreshToken).list();
+                            const gr = await openSheet(nsid, etab);
                             setRecords(gr);
                             log(`☁️ Google Sheets session restored (${gr.length} records)`);
                             addToast(t('google.msg.connected'), 'info');
@@ -1364,7 +1458,7 @@ const App: React.FC = () => {
                         // Fallback: try silent once without email guard (original google behavior) — but don't spam
                         try {
                             await doAuth(false);
-                            const gr = await createGoogleDS(tokRef, nsid, etab, refreshToken).list();
+                            const gr = await openSheet(nsid, etab);
                             setRecords(gr);
                             log(`☁️ Google silent connected (${gr.length})`);
                             addToast(t('google.msg.connected'), 'info');
@@ -1382,28 +1476,44 @@ const App: React.FC = () => {
         })();
     }, []); // intentionally empty deps for boot once; config captured via initial closure; isAuthed will be updated via doAuth
 
-    // Zero-click persistence: auto-ensure + load when isGoogleReady changes (YouTube parity)
+    // Zero-click persistence: auto-ensure + load when isGoogleReady changes (YouTube parity).
+    // Only for the chosen backend: a sheet that is merely remembered is neither shown nor written to.
+    const wantsGoogle = config.preferredBackend === 'google';
     useEffect(() => {
-        if (!isGoogleReady) return;
-        const doAuto = async () => {
-            try {
-                await withAuth(tok => es(tok, nsid, etab));
-                const gr = await createGoogleDS(tokRef, nsid, etab, refreshToken).list();
-                setRecords(gr);
-                log(`☁️ Auto-loaded ${gr.length} from Google Sheets (tab: ${etab})`);
-            } catch (e) {
-                dbg('auto ensure fail', e);
-                // silent — keep local data
-            }
+        if (!isGoogleReady || !wantsGoogle) return;
+        // A result that arrives after the tab, the document or the backend changed is dropped.
+        let live = true;
+        setSyncCount(c => c + 1);
+        openSheet(nsid, etab).then(gr => {
+            if (!live) return;
+            setRecords(gr);
+            log(`☁️ Auto-loaded ${gr.length} from Google Sheets (tab: ${etab})`);
+        }, e => {
+            if (!live) return;
+            dbg('auto ensure fail', e);
+            if (sheetErrorCode(e) !== 'foreign-headers') return; // silent — keep local data
+            // The tab belongs to something else: stop using it, or the next add would write there.
+            showErr(e);
+            setConfig(p => ({...p, preferredBackend: 'local'}));
+            setRecords(readLocalRecords(config.localStorageKey));
+        }).finally(() => setSyncCount(c => c - 1));
+        return () => {
+            live = false;
         };
-        doAuto();
-    }, [isGoogleReady, etab, nsid, log, withAuth, refreshToken]);
+    }, [isGoogleReady, wantsGoogle, etab, nsid, log, openSheet, showErr, config.localStorageKey]);
 
     const reload = useCallback(() => bgOp(() => dataStore.list(), r => {
         setRecords(r);
         log(`↻ Reloaded ${r.length} records from ${activeBackend}`);
     }), [bgOp, dataStore, activeBackend, log]);
-    const onConnect = useCallback(() => bgOp(() => doAuth(true), () => addToast(t('google.msg.connected'), 'info')), [addToast, bgOp, doAuth, t]);
+    const onConnect = useCallback(() => bgOp(async () => {
+        await doAuth(true);
+        // Reconnect: the session was already on, so the auto-load effect does not run again.
+        return activeBackend === 'google' ? openSheet(nsid, etab) : null;
+    }, r => {
+        if (r) setRecords(r);
+        addToast(t('google.msg.connected'), 'info');
+    }), [activeBackend, addToast, bgOp, doAuth, etab, nsid, openSheet, t]);
     const onDisconnect = useCallback(() => {
         dropAuth();
         setConfig(p => ({...p, preferredBackend: 'local'}));
@@ -1413,54 +1523,50 @@ const App: React.FC = () => {
         });
         addToast(t('google.msg.disconnected'), 'info');
     }, [addToast, config.localStorageKey, dropAuth, t, log]);
-    const onAttach = useCallback(() => bgOp(async () => {
-        if (!nsid) throw new Error(t('google.error.noSpreadsheet'));
+    const onAttach = useCallback((sid: string, tab: string) => bgOp(async () => {
+        if (!sid) throw new Error(t('google.error.noSpreadsheet'));
         if (!tokRef.current) await doAuth(true);
-        await withAuth(tok => es(tok, nsid, etab));
+        const rows = await openSheet(sid, tab);
         setConfig(p => ({
             ...p,
             preferredBackend: 'google',
-            google: {...p.google, spreadsheetId: nsid, spreadsheetUrl: surl(nsid), sheetName: etab}
+            google: {...p.google, spreadsheetId: sid, spreadsheetUrl: surl(sid), sheetName: tab}
         }));
-        log(`✅ Attached spreadsheet tab: ${etab}`);
-        return createGoogleDS(tokRef, nsid, etab, refreshToken).list();
+        log(`✅ Attached spreadsheet tab: ${tab}`);
+        return rows;
     }, r => {
         setRecords(r);
         addToast(t('google.msg.sheetAttached'), 'info');
         log(`📦 Loaded ${r.length} after attach`);
-    }), [addToast, bgOp, doAuth, etab, nsid, t, log, withAuth, refreshToken]);
-    const onCreateSheet = useCallback(() => bgOp(async () => {
-        let title = t('google.defaultDocTitle');
-        if (config.google.spreadsheetId.startsWith('__CREATE__')) {
-            title = config.google.spreadsheetId.replace('__CREATE__', '').trim() || title;
-        }
+    }), [addToast, bgOp, doAuth, openSheet, t, log]);
+    const onCreateSheet = useCallback((title: string, tab: string) => bgOp(async () => {
         if (!tokRef.current) await doAuth(true);
         // Create and ensure are retried separately: a retry must never create a second spreadsheet.
-        const cr = await withAuth(tok => cs(tok, title, etab));
-        await withAuth(tok => es(tok, cr.spreadsheetId, etab));
+        const cr = await withAuth(tok => cs(tok, title, tab));
+        const rows = await openSheet(cr.spreadsheetId, tab);
         setConfig(p => ({
             ...p,
             preferredBackend: 'google',
-            google: {...p.google, spreadsheetId: cr.spreadsheetId, spreadsheetUrl: cr.spreadsheetUrl, sheetName: etab}
+            google: {...p.google, spreadsheetId: cr.spreadsheetId, spreadsheetUrl: cr.spreadsheetUrl, sheetName: tab}
         }));
         log(`✅ Created spreadsheet: ${cr.spreadsheetUrl}`);
-        return createGoogleDS(tokRef, cr.spreadsheetId, etab, refreshToken).list();
+        return rows;
     }, r => {
         setRecords(r);
         addToast(t('google.msg.sheetCreated'), 'info');
         log(`📦 Loaded ${r.length} from new sheet`);
-    }), [addToast, bgOp, config.google.spreadsheetId, doAuth, etab, t, log, withAuth, refreshToken]);
+    }), [addToast, bgOp, doAuth, openSheet, t, log, withAuth]);
     const toGoogle = useCallback(() => bgOp(async () => {
         if (!nsid) throw new Error(t('google.error.noSpreadsheet'));
         if (!tokRef.current) await doAuth(true);
-        await withAuth(tok => es(tok, nsid, etab));
+        const rows = await openSheet(nsid, etab);
         setConfig(p => ({...p, preferredBackend: 'google'}));
         log(`☁️ Switched to Google Sheets`);
-        return createGoogleDS(tokRef, nsid, etab, refreshToken).list();
+        return rows;
     }, r => {
         setRecords(r);
         addToast(t('google.msg.switchedToGoogle'), 'info');
-    }), [addToast, bgOp, doAuth, etab, nsid, t, log, withAuth, refreshToken]);
+    }), [addToast, bgOp, doAuth, etab, nsid, openSheet, t, log]);
     const toLocal = useCallback(() => {
         setConfig(p => ({...p, preferredBackend: 'local'}));
         createLocalDS(config.localStorageKey).list().then(r => {
@@ -1503,27 +1609,51 @@ const App: React.FC = () => {
             setSearchQuery(inputText);
         }
     }, [bgOp, dataStore, inputMode, inputText, log]);
-    const handleDelete = useCallback((id: string) => {
-        const rec = records.find(r => r.id === id);
-        bgOp(() => dataStore.remove(id).then(() => dataStore.list()), r => {
+    const handleDelete = useCallback((rec: AppRecord) => setAsk({
+        title: t('confirm.delete.title'),
+        lines: [rec.text],
+        action: t('data.delete'),
+        onConfirm: () => bgOp(() => dataStore.remove(rec.id, rec.text).then(() => dataStore.list()), r => {
             setRecords(r);
-            log(`🗑️ Deleted ${rec ? `"${rec.text.slice(0, 30)}"` : id}`);
+            log(`🗑️ Deleted "${rec.text.slice(0, 30)}"`);
+        })
+    }), [bgOp, dataStore, t, log]);
+    // Clears the storage the button belongs to, not the active one. The question shows a count read right now.
+    const askClear = useCallback((target: BackendMode) => {
+        const store = target === activeBackend ? dataStore : createLocalDS(config.localStorageKey, onQuota);
+        const show = (r: AppRecord[]) => {
+            if (target === activeBackend) setRecords(r);
+        };
+        return bgOp(() => store.list(), found => {
+            show(found);
+            if (!found.length) return;
+            const name = target === 'google' ? etab : config.localStorageKey;
+            setAsk({
+                title: t('confirm.clear.title'),
+                lines: [t(`confirm.where.${target}`).replace('{name}', () => name), t('confirm.count').replace('{n}', String(found.length))],
+                action: t('local.clearAll'),
+                onConfirm: () => bgOp(() => store.clear().then(() => store.list()), r => {
+                    show(r);
+                    log(`🧹 Cleared all in ${target} (${r.length} left)`);
+                })
+            });
         });
-    }, [bgOp, dataStore, records, log]);
-    const handleClear = useCallback(() => bgOp(() => dataStore.clear().then(() => dataStore.list()), r => {
-        setRecords(r);
-        log(`🧹 Cleared all (${r.length} left)`);
-    }), [bgOp, dataStore, log]);
+    }, [activeBackend, bgOp, config.localStorageKey, dataStore, etab, onQuota, t, log]);
+    const startEdit = useCallback((rec: AppRecord) => {
+        setEditingId(rec.id);
+        setEditingText(rec.text);
+        setEditingFrom(rec.text);
+    }, []);
     const handleUpdate = useCallback((id: string, newText: string) => {
         const v = newText.trim();
-        if (!v) return;
-        bgOp(() => dataStore.update(id, v).then(() => dataStore.list()), r => {
+        if (!v || isSyncing) return;
+        bgOp(() => dataStore.update(id, v, editingFrom).then(() => dataStore.list()), r => {
             setRecords(r);
             log(`✏️ Updated ${id.slice(0, 8)}: "${v.slice(0, 40)}"`);
             setEditingId(null);
             setEditingText('');
         });
-    }, [bgOp, dataStore, log]);
+    }, [bgOp, dataStore, editingFrom, isSyncing, log]);
     const cycleTheme = useCallback(() => setConfig(p => {
         const o: ThemePreference[] = ['light', 'dark', 'system'];
         const i = o.indexOf(p.theme);
@@ -1674,7 +1804,7 @@ const App: React.FC = () => {
                 {/* Settings Panel — YouTube card width parity */}
                 <div className={`settings-wrap ${config.settingsOpen ? 'open mb-2' : ''}`}>
                     <div className="settings-inner">
-                        {settingsVisible && <SettingsPanel config={config} setConfig={setConfig} recordCount={records.length} onClearData={handleClear} isSyncing={isSyncing} isClosing={settingsClosing} onCloseEnd={onCloseEnd} isAuthed={isAuthed} email={gEmail} onConnect={onConnect} onDisconnect={onDisconnect} onAttach={onAttach} onCreate={onCreateSheet} onToGoogle={toGoogle} onToLocal={toLocal} t={t} showClientId={showClientId} setShowClientId={setShowClientId} showSpreadsheetId={showSpreadsheetId} setShowSpreadsheetId={setShowSpreadsheetId} showEmail={showEmail} setShowEmail={setShowEmail} copiedField={copiedField} onCopy={handleCopy}/>}
+                        {settingsVisible && <SettingsPanel config={config} setConfig={setConfig} recordCount={records.length} onClearData={() => askClear('local')} onClearSheet={activeBackend === 'google' ? () => askClear('google') : undefined} isSyncing={isSyncing} isClosing={settingsClosing} onCloseEnd={onCloseEnd} isAuthed={isAuthed} email={gEmail} onConnect={onConnect} onDisconnect={onDisconnect} onAttach={onAttach} onCreate={onCreateSheet} onToGoogle={toGoogle} onToLocal={toLocal} t={t} showClientId={showClientId} setShowClientId={setShowClientId} showSpreadsheetId={showSpreadsheetId} setShowSpreadsheetId={setShowSpreadsheetId} showEmail={showEmail} setShowEmail={setShowEmail} copiedField={copiedField} onCopy={handleCopy}/>}
                     </div>
                 </div>
 
@@ -1726,7 +1856,7 @@ const App: React.FC = () => {
                                             {editingId === rec.id ? (
                                                 <div className="flex gap-2">
                                                     <input value={editingText} onChange={e => setEditingText(e.target.value)} onKeyDown={e => { if (e.key==='Enter') handleUpdate(rec.id, editingText); if (e.key==='Escape') { setEditingId(null); setEditingText(''); } }} autoFocus className={`flex-1 rounded border px-2 py-1 text-sm ${inp} focus:outline-none focus:border-emerald-500`} placeholder="Edit text..." />
-                                                    <button onClick={() => handleUpdate(rec.id, editingText)} disabled={!editingText.trim()} className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs disabled:opacity-50 flex items-center gap-1"><IconCheck/> {t('data.save')}</button>
+                                                    <button onClick={() => handleUpdate(rec.id, editingText)} disabled={isSyncing || !editingText.trim()} className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs disabled:opacity-50 flex items-center gap-1"><IconCheck/> {t('data.save')}</button>
                                                     <button onClick={() => { setEditingId(null); setEditingText(''); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-600 text-xs">{t('data.cancel')}</button>
                                                 </div>
                                             ) : (
@@ -1742,8 +1872,8 @@ const App: React.FC = () => {
                                         </td>
                                         <td className="px-4 align-top text-right" style={{ paddingTop: tblCellPy, paddingBottom: tblCellPy }}>
                                             <div className="flex items-center justify-end gap-1">
-                                                {editingId === rec.id ? null : <button type="button" onClick={() => { setEditingId(rec.id); setEditingText(rec.text); }} className={`has-tip ${iconBtn} ${dark ? 'text-emerald-400 hover:bg-emerald-500/20' : 'text-emerald-600 hover:bg-emerald-100'}`} data-tip={t('data.edit')}><IconEdit/></button>}
-                                                <button type="button" onClick={() => handleDelete(rec.id)} className={`has-tip ${iconBtn} ${dark ? 'text-rose-400 hover:bg-rose-500/20' : 'text-rose-600 hover:bg-rose-100'}`} data-tip={t('data.delete')}><IconTrash/></button>
+                                                {editingId === rec.id ? null : <button type="button" onClick={() => startEdit(rec)} className={`has-tip ${iconBtn} ${dark ? 'text-emerald-400 hover:bg-emerald-500/20' : 'text-emerald-600 hover:bg-emerald-100'}`} data-tip={t('data.edit')}><IconEdit/></button>}
+                                                <button type="button" onClick={() => handleDelete(rec)} disabled={isSyncing} data-delete={rec.id} className={`has-tip ${iconBtn} ${dark ? 'text-rose-400 hover:bg-rose-500/20' : 'text-rose-600 hover:bg-rose-100'}`} data-tip={t('data.delete')}><IconTrash/></button>
                                             </div>
                                         </td>
                                     </tr>
@@ -1768,7 +1898,7 @@ const App: React.FC = () => {
                                             <div className="space-y-2">
                                                 <textarea value={editingText} onChange={e => setEditingText(e.target.value)} rows={3} className={`w-full rounded border px-2 py-1 text-sm ${inp} focus:outline-none focus:border-emerald-500`} />
                                                 <div className="flex gap-2">
-                                                    <button onClick={() => handleUpdate(rec.id, editingText)} disabled={!editingText.trim()} className="flex-1 py-1.5 rounded bg-emerald-600 text-white text-xs disabled:opacity-50">Save</button>
+                                                    <button onClick={() => handleUpdate(rec.id, editingText)} disabled={isSyncing || !editingText.trim()} className="flex-1 py-1.5 rounded bg-emerald-600 text-white text-xs disabled:opacity-50">Save</button>
                                                     <button onClick={() => { setEditingId(null); setEditingText(''); }} className="flex-1 py-1.5 rounded border text-xs">Cancel</button>
                                                 </div>
                                             </div>
@@ -1782,8 +1912,8 @@ const App: React.FC = () => {
                                     <div className="flex items-center gap-0.5 flex-shrink-0">
                                         {editingId !== rec.id && (
                                             <>
-                                                <button onClick={() => { setEditingId(rec.id); setEditingText(rec.text); }} className={`has-tip ${iconBtn} ${dark ? 'text-emerald-400 hover:bg-emerald-500/20' : 'text-emerald-600 hover:bg-emerald-100'}`} data-tip="Edit"><IconEdit/></button>
-                                                <button onClick={() => handleDelete(rec.id)} className={`has-tip ${iconBtn} ${dark ? 'text-rose-400 hover:bg-rose-500/20' : 'text-rose-600 hover:bg-rose-100'}`} data-tip="Delete"><IconTrash/></button>
+                                                <button onClick={() => startEdit(rec)} className={`has-tip ${iconBtn} ${dark ? 'text-emerald-400 hover:bg-emerald-500/20' : 'text-emerald-600 hover:bg-emerald-100'}`} data-tip="Edit"><IconEdit/></button>
+                                                <button onClick={() => handleDelete(rec)} disabled={isSyncing} data-delete={rec.id} className={`has-tip ${iconBtn} ${dark ? 'text-rose-400 hover:bg-rose-500/20' : 'text-rose-600 hover:bg-rose-100'}`} data-tip="Delete"><IconTrash/></button>
                                             </>
                                         )}
                                     </div>
@@ -1808,6 +1938,7 @@ const App: React.FC = () => {
                 {hasMore && <div className="mt-4 flex justify-center"><button type="button" onClick={() => setVisiblePages(p => p + 1)} className={`inline-flex items-center gap-2 rounded-xl border px-6 py-2.5 text-sm font-medium transition ${dark ? 'border-slate-700 bg-slate-800 text-slate-300 hover:bg-slate-700' : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'}`}>{t('data.loadMore')} ({filteredRecords.length - visibleCount})</button></div>}
                 {DEBUG && <details className="mt-6 rounded-2xl border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-900/20 p-4"><summary className="cursor-pointer text-sm font-medium text-amber-800 dark:text-amber-200">{t('debug.title')}</summary><pre className="mt-3 text-xs text-amber-700 dark:text-amber-300 overflow-x-auto">{JSON.stringify({ config, recordCount: records.length, activeBackend, resolved, dark, isAuthed, gEmail, syncCount, isGoogleReady, inputMode, searchQuery, visiblePages, pageSize, sortConfig, filters, etab, nsid }, null, 2)}</pre></details>}
             </div>
+            {ask && <ConfirmDialog {...ask} cancel={t('data.cancel')} onClose={() => setAsk(null)}/>}
             <footer className="flex h-4 xl:h-8 items-center justify-center px-4 xl:px-8 text-[10px] leading-none text-slate-400">
                 <a href={REPO_URL} target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-slate-600 dark:hover:text-slate-200">
                     daggerok &copy; {new Date().getFullYear()}

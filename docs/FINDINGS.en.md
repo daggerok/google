@@ -106,7 +106,8 @@ The project builds successfully, the Pages build works, TypeScript compile passe
 - delete finds the row the same way and removes it with `batchUpdate` `deleteDimension` (sheetId from spreadsheet metadata)
 - clear still clears `A2:D` (that is the intended result); there is no full-sheet rewrite left
 - a row without an id gets the stable fallback id `row-<sheet row>` instead of a random one per read, so it can be edited and deleted too
-- still open: no conflict or version check (a row moved by another client between the lookup and the write can be hit), no automated tests for these flows
+- 2026-12-24: every delete and clear asks first; delete and save buttons are off during a sync; a row without an id is changed only while it still holds the text the user saw; headers are written only into a free first row; `src/sheets-safety.test.js` and `src/app_test.tsx` cover this on a fake Sheets API
+- still open: no conflict or version check (a row moved by another client between the lookup and the write can be hit)
 
 ### Evidence
 

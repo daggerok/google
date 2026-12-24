@@ -1,6 +1,6 @@
 // The whole app in a DOM (happy-dom) on a fake Sheets API with made-up records. Run by `bun test` only: jest has no
 // TSX transform here, and its default pattern does not match the `_test` name.
-import {afterAll, beforeAll, beforeEach, describe, expect, test} from 'bun:test';
+import {afterAll, afterEach, beforeAll, beforeEach, describe, expect, mock, test} from 'bun:test';
 import {GlobalRegistrator} from '@happy-dom/global-registrator';
 import {fakeSheetsApi} from './fake-sheets.js';
 
@@ -32,13 +32,18 @@ const type = async (field: string, text: string) => {
 
 let api: ReturnType<typeof fakeSheetsApi>;
 let run = 0;
+// An app of an earlier test may still be loading its sheet: its token leads it to its own API, not to the current one
+const apis = new Map<string, ReturnType<typeof fakeSheetsApi>>();
 const texts = (tab: string) => api.tabs[tab].slice(1).map((r: string[]) => r[1]);
 const local = () => JSON.parse(localStorage.getItem('gsd.test.records') ?? '[]').map((r: { text: string }) => r.text);
 const start = async (backend: 'google' | 'local', settingsTab: 'google' | 'local', tabs: Record<string, string[][]>, localTexts: string[] = []) => {
     api = fakeSheetsApi(tabs);
+    apis.set(`Bearer tok${++run}`, api);
     globalThis.fetch = (async (url: string, init?: RequestInit) => {
+        const own = apis.get(new Headers(init?.headers).get('Authorization') ?? '');
+        if (!own) throw new Error(`no token in the request: ${url}`);
         await pause(5);
-        return api.fetch(url, init);
+        return own.fetch(url, init);
     }) as typeof fetch;
     localStorage.setItem('gsd.test.records', JSON.stringify(localTexts.map(x => {
         const [id, text, createdAt, updatedAt] = rec(x);
@@ -49,18 +54,33 @@ const start = async (backend: 'google' | 'local', settingsTab: 'google' | 'local
         google: {clientId: 'demo-client', spreadsheetId: 'sid', sheetName: 'Records', lastAccountEmail: 'demo@example.com'},
     }));
     document.body.innerHTML = '<div id="root"></div>';
-    await import(`./main.tsx?run=${++run}`);
+    await import(`./main.tsx?run=${run}`);
     await until('the app is up', () => document.querySelector('.settings-wrap'));
     if (backend === 'google') await until('the sheet is loaded', () => trash('a') && !trash('a')!.disabled);
 };
 
-beforeAll(() => {
+const roots: { unmount: () => void }[] = [];
+beforeAll(async () => {
     GlobalRegistrator.register({url: 'http://localhost/'});
     Object.assign(globalThis, native);
     (window as any).google = {accounts: {oauth2: {
-        initTokenClient: (c: any) => ({requestAccessToken: () => c.callback({access_token: 'tok'})}),
+        initTokenClient: (c: any) => ({requestAccessToken: () => c.callback({access_token: `tok${run}`})}),
         revoke: () => {},
     }}};
+    // After the DOM is there: react-dom looks for it when it loads
+    const client = {...await import('react-dom/client')};
+    const createRoot: typeof client.createRoot = (...args) => {
+        const root = client.createRoot(...args);
+        roots.push(root);
+        return root;
+    };
+    mock.module('react-dom/client', () => ({...client, createRoot, default: {...client, createRoot}}));
+});
+// React work left from a test would run after the DOM is gone and fail the whole run ("window is not defined")
+afterEach(async () => {
+    expect(roots.length).toBe(1);
+    roots.pop()!.unmount();
+    await pause(20);
 });
 beforeEach(() => localStorage.removeItem(CONFIG));
 afterAll(async () => {
@@ -152,6 +172,7 @@ describe('GO-3: "Clear all records" clears the storage of its own tab, after a q
         await until('cleared', () => (tab === 'local' ? local() : texts('Records')).length === 0);
         await pause(50);
         expect([texts('Records'), local()]).toEqual([[...sheetLeft], [...localLeft]]);
-        expect(Boolean(trash('a'))).toBe(tab === 'local');
+        // The list is read again after the clear, then the screen follows
+        await until('the screen shows the right storage', () => Boolean(trash('a')) === (tab === 'local'));
     });
 });

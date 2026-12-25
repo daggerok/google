@@ -53,7 +53,7 @@
 Главные оставшиеся риски:
 
 1. destructive operations в Google Sheets переписывают весь лист
-2. по-прежнему нет automated test coverage для самых рискованных сценариев
+2. automated tests теперь покрывают Sheets helpers, удаление, очистку и настройки, но не настоящий вход в Google, и typecheck gate нет (обновлено 2026-12-24)
 3. локально сохраняемая Google/project конфигурация не имеет явной retention-модели
 4. OAuth scope model всё ещё стоит перепроверить с точки зрения least privilege
 
@@ -64,7 +64,7 @@
 | Product usefulness | 8/10 | Понятная и полезная идея для lightweight storage с Google Sheets fallback |
 | Architectural maturity | 6/10 | Хороший prototype с удобным UX, но остаются backend consistency risks |
 | Maintainability | 6/10 | Single-file по требованию, но repository hygiene теперь лучше согласован |
-| Correctness confidence | 5/10 | Сборка проходит, но критические flows всё ещё без automated tests |
+| Correctness confidence | 5/10 | Оценка на момент ревью, когда у критических flows не было automated tests; см. статус F-02 |
 | Google integration design | 5/10 | Идея рабочая, но destructive operations по-прежнему хрупкие |
 | Security/privacy posture | 6/10 | Токены только в памяти, но config retention и ширина scopes требуют review |
 
@@ -147,6 +147,11 @@ Backend-модель асимметрична:
 
 ## F-02 — Quality gates всё ещё слабые
 **Severity:** High
+
+**Status (2026-12-24):** исправлено частично - текст ниже описывает код на момент ревью (2026-07-13)
+
+- тесты теперь есть (`bun test`: `src/*.test.js`, `src/app_test.tsx`, на подставном Sheets API), CI запускает их на каждом pull request
+- остаётся открытым: нет typecheck gate, вход в Google не покрыт
 
 ### Evidence
 

@@ -13,6 +13,7 @@ on:
 permissions:
   contents: write
   actions: write
+  pull-requests: write
 concurrency:
   group: dependency-updates-${{ inputs.target_branch }}
   cancel-in-progress: false
@@ -45,6 +46,9 @@ jobs:
       - name: Install updated dependencies
         run: bun install -E
 
+      - name: Run the tests
+        run: bun test
+
       - name: Validate application build
         run: bun run build
 
@@ -60,33 +64,31 @@ jobs:
             echo "changed=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Commit and push dependency updates
+      - name: Open a pull request with the dependency updates
         if: steps.changes.outputs.changed == 'true'
         env:
           TARGET_BRANCH: ${{ inputs.target_branch }}
           COMMIT_MESSAGE: ${{ inputs.commit_message }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          branch="deps/update-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           git config user.name "Maksim Kostromin"
           git config user.email "daggerok@gmail.com"
+          git switch -c "$branch"
           git add package.json bun.lock
           if git diff --staged --quiet; then
             echo "No staged dependency changes — nothing to commit."
-          else
-            git commit -m "$COMMIT_MESSAGE"
-            git push origin "HEAD:${TARGET_BRANCH}" || echo "Push failed (may be up-to-date or race condition)"
+            exit 0
           fi
-
-      - name: Trigger GitHub Pages deploy for updated branch
-        if: steps.changes.outputs.changed == 'true'
-        env:
-          TARGET_BRANCH: ${{ inputs.target_branch }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          curl -sS -X POST \
-            -H "Authorization: Bearer ${GITHUB_TOKEN}" \
-            -H "Accept: application/vnd.github+json" \
-            https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/github-pages.yml/dispatches \
-            -d "{\"ref\":\"${TARGET_BRANCH}\"}"
+          git commit -m "$COMMIT_MESSAGE"
+          git push origin "$branch"
+          # A pull request opened with GITHUB_TOKEN starts no workflow, so CI is dispatched on the branch.
+          gh workflow run ci.yaml --ref "$branch"
+          if ! gh pr create --base "$TARGET_BRANCH" --head "$branch" --title "$COMMIT_MESSAGE" \
+            --body "Updated by the Dependency Updates workflow after bun test, bun run build and bun run build-github-pages passed."; then
+            echo "::error::The branch is pushed, but the pull request was not created. Open it at ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${TARGET_BRANCH}...${branch}?expand=1 (to let the workflow do it: Settings, Actions, General, Allow GitHub Actions to create and approve pull requests)"
+            exit 1
+          fi
 
       - name: No dependency updates found
         if: steps.changes.outputs.changed != 'true'

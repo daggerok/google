@@ -53,7 +53,7 @@ From an architectural perspective, I would classify the codebase as:
 The most important remaining concerns are:
 
 1. Google Sheets destructive operations rewrite the entire sheet
-2. there is still no automated test coverage for the highest-risk behavior
+2. automated tests now cover the Sheets helpers, deletes, clears and settings, but not the real Google sign-in, and there is no typecheck gate (updated 2026-12-24)
 3. locally persisted Google configuration has no explicit retention / privacy model
 4. OAuth scope usage should still be reviewed under least-privilege principles
 
@@ -64,7 +64,7 @@ The most important remaining concerns are:
 | Product usefulness | 8/10 | Clear and useful concept for lightweight storage with Google Sheets fallback |
 | Architectural maturity | 6/10 | Good prototype with a practical UX, but backend consistency risks remain |
 | Maintainability | 6/10 | Single-file by design, but repository hygiene is now better aligned |
-| Correctness confidence | 5/10 | Build passes, but critical flows still lack automated tests |
+| Correctness confidence | 5/10 | Rated at review time, when critical flows had no automated tests; see the F-02 status |
 | Google integration design | 5/10 | Works conceptually, but destructive operations are still fragile |
 | Security/privacy posture | 6/10 | Tokens are memory-only, but config retention and scope breadth deserve review |
 
@@ -147,6 +147,11 @@ Priority improvements:
 
 ## F-02 — Quality gates remain weak
 **Severity:** High
+
+**Status (2026-12-24):** partially fixed - the text below describes the code at review time (2026-07-13)
+
+- tests exist now (`bun test`: `src/*.test.js`, `src/app_test.tsx`, on a fake Sheets API) and CI runs them on every pull request
+- still open: no typecheck gate, the Google sign-in flow is not covered
 
 ### Evidence
 

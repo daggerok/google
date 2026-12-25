@@ -177,6 +177,26 @@ describe('GO-3: "Clear all records" clears the storage of its own tab, after a q
     });
 });
 
+describe('GO-7: an edit on the desktop keeps the line breaks', () => {
+    test('Enter saves the text with its lines, Shift+Enter does not save', async () => {
+        await start('local', 'local', {Records: [HEAD]}, ['milk\nbread']);
+        await until('edit button', () => document.querySelector('td button[data-tip="Edit"]'));
+        document.querySelector<HTMLButtonElement>('td button[data-tip="Edit"]')!.click();
+        await until('editor', () => document.querySelector('td textarea'));
+        const editor = document.querySelector<HTMLTextAreaElement>('td textarea')!;
+        expect(editor.value).toBe('milk\nbread');
+        const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+        set.call(editor, 'milk\nbread!');
+        editor.dispatchEvent(new Event('input', {bubbles: true}));
+        await pause(20);
+        editor.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', shiftKey: true, bubbles: true}));
+        await pause(20);
+        expect(local()).toEqual(['milk\nbread']);
+        editor.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}));
+        await until('saved', () => local()[0] === 'milk\nbread!');
+    });
+});
+
 describe('GO-6: a column filter keeps the focus while typing', () => {
     test.each(['Text', 'Created'])('%s filter of the desktop table', async column => {
         await start('local', 'local', {Records: [HEAD]}, ['A', 'B']);

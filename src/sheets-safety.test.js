@@ -63,6 +63,31 @@ describe('a row without an id is changed only while it holds the text the user s
         expect(texts(tabs.Records)).toEqual(['B', 'C', 'D']);
     });
 
+    const copied = () => ({Records: [[...HEAD], ['a', 'A'], ['b', 'B'], ['a', 'A copy']]});
+
+    test('a row copied by hand gets an id of its own, and deleting it keeps the original', async () => {
+        const {ds, tabs} = setup(copied());
+        const [a, , copy] = await ds.list();
+        expect([a.id, copy.id]).toEqual(['a', 'row-4']);
+        await ds.remove(copy.id, copy.text);
+        expect(texts(tabs.Records)).toEqual(['A', 'B']);
+    });
+
+    test('an edit of the copy does not touch the original', async () => {
+        const {ds, tabs} = setup(copied());
+        const [, , copy] = await ds.list();
+        await ds.update(copy.id, 'C', copy.text);
+        expect(texts(tabs.Records)).toEqual(['A', 'B', 'C']);
+    });
+
+    test('a copy that moved is refused, not mistaken for another row', async () => {
+        const {ds, tabs} = setup({Records: [[...HEAD], ['b', 'B'], ['a', 'A'], ['a', 'A copy'], ['', 'D']]});
+        const [b, , copy] = await ds.list();
+        await ds.remove(b.id, b.text);
+        await expect(ds.remove(copy.id, copy.text)).rejects.toMatchObject({code: 'row-changed'});
+        expect(texts(tabs.Records)).toEqual(['A', 'A copy', 'D']);
+    });
+
     test('a row with an id is found by the id wherever it moved', async () => {
         const {ds, tabs} = setup({Records: [[...HEAD], ['a', 'A'], ['b', 'B'], ['c', 'C']]});
         await ds.remove('a', 'A');

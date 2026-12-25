@@ -137,7 +137,7 @@ In the app settings:
 ## Known limitations
 
 - the app is intentionally implemented as a **single-file main application** by project design
-- automated unit / integration tests are not implemented yet
+- tests (`bun test`, run by CI on every pull request) cover the Sheets helpers, deletes, clears and the settings on a fake Sheets API, not the real Google sign-in; there is no typecheck gate
 - Google Sheets destructive operations are better suited to low-concurrency usage than heavy collaborative editing
 
 ## GitHub Pages
@@ -156,9 +156,8 @@ Published site:
 
 Current workflows cover:
 
-- regular app build
-- GitHub Pages build
-- dependency update verification via `npm-check-updates`
+- tests, app build and GitHub Pages build on every pull request
+- manual dependency update (`Dependency Updates`): runs the tests and builds, then opens a pull request
 
 ## License
 

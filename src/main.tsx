@@ -508,15 +508,26 @@ const cs = async (tok: string, title: string, tab: string) => {
 // A row without an id gets one derived from its sheet row number (row 2 = first data row),
 // so the same row keeps the same id between a list and the update or delete that follows.
 const fallbackRowId = (sheetRow: number) => `row-${sheetRow}`;
-const rowId = (row: string[] | undefined, sheetRow: number) => (row?.[0] ?? '').trim() || fallbackRowId(sheetRow);
+// A row copied by hand repeats the id above it: the copy gets a row-derived id too, so it is never taken for the original.
+const rowIds = (rows: string[][]) => {
+    const seen = new Set<string>();
+    return rows.map((row, i) => {
+        const own = (row[0] ?? '').trim();
+        if (!own || seen.has(own)) return fallbackRowId(i + 2);
+        seen.add(own);
+        return own;
+    });
+};
 const rsr = async (tok: string, sid: string, tab: string): Promise<AppRecord[]> => {
     const id = nid(sid);
     const t = tab.trim() || DEFAULT_SHEET;
     const r = await sa<{ values?: string[][] }>(`/spreadsheets/${id}/values/${encodeURIComponent(sr(t, 'A2:D'))}`, tok);
-    return (r.values ?? []).map((row, i) => {
+    const rows = r.values ?? [];
+    const ids = rowIds(rows);
+    return rows.map((row, i) => {
         const text = row[1] ?? '';
         if (!(row[0] ?? '').trim() && !text.trim()) return null;
-        return {id: rowId(row, i + 2), text, createdAt: row[2] ?? '', updatedAt: row[3] ?? row[2] ?? ''} as AppRecord;
+        return {id: ids[i], text, createdAt: row[2] ?? '', updatedAt: row[3] ?? row[2] ?? ''} as AppRecord;
     }).filter(Boolean) as AppRecord[];
 };
 const asr = async (tok: string, sid: string, tab: string, rec: AppRecord) => {
@@ -529,13 +540,14 @@ const asr = async (tok: string, sid: string, tab: string, rec: AppRecord) => {
 };
 // Row-level writes: update rewrites one row, remove deletes one row, nothing else is touched.
 // The row is located right before the write by re-reading A2:D, never by a cached index.
-// The id of a row without an id is only its place, so such a row must still hold the text the user saw.
+// A row-derived id is only the place of the row, so such a row must still hold the text the user saw.
 const findSheetRow = async (tok: string, id: string, t: string, rid: string, expectedText?: string) => {
     const r = await sa<{ values?: string[][] }>(`/spreadsheets/${id}/values/${encodeURIComponent(sr(t, 'A2:D'))}`, tok);
     const rows = r.values ?? [];
-    const i = rows.findIndex((row, k) => rowId(row, k + 2) === rid);
+    const ids = rowIds(rows);
+    const i = ids.indexOf(rid);
     if (i === -1) return null;
-    if (!(rows[i][0] ?? '').trim() && expectedText !== undefined && (rows[i][1] ?? '') !== expectedText) throw sheetError('row-changed', `Row ${i + 2} has changed`);
+    if (ids[i] !== (rows[i][0] ?? '').trim() && expectedText !== undefined && (rows[i][1] ?? '') !== expectedText) throw sheetError('row-changed', `Row ${i + 2} has changed`);
     return {sheetRow: i + 2, row: rows[i]};
 };
 const usr = async (tok: string, sid: string, tab: string, rid: string, text: string, expectedText?: string) => {
@@ -543,7 +555,7 @@ const usr = async (tok: string, sid: string, tab: string, rid: string, text: str
     const t = tab.trim() || DEFAULT_SHEET;
     const found = await findSheetRow(tok, id, t, rid, expectedText);
     if (!found) throw new Error('Not found');
-    // Column A stays as is: a row without an id keeps its row-based fallback id.
+    // Column A stays as is: a row without an id of its own keeps its row-based fallback id.
     const rr = sr(t, `B${found.sheetRow}:D${found.sheetRow}`);
     await sa(`/spreadsheets/${id}/values/${encodeURIComponent(rr)}?valueInputOption=RAW`, tok, {
         method: 'PUT',
@@ -618,13 +630,6 @@ const IconMoon: React.FC<{ className?: string }> = ({className}) => (
     <svg className={className} width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
          strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
         <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
-    </svg>);
-const IconMonitor: React.FC<{ className?: string }> = ({className}) => (
-    <svg className={className} width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-        <rect width="20" height="14" x="2" y="3" rx="2"/>
-        <line x1="8" x2="16" y1="21" y2="21"/>
-        <line x1="12" x2="12" y1="17" y2="21"/>
     </svg>);
 const IconPlus: React.FC<{ className?: string }> = ({className}) => (
     <svg className={className} width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -737,23 +742,6 @@ const ToastContainer: React.FC<{
             </div>
         </div>))}</div>);
 };
-const ThemeToggle: React.FC<{ theme: ThemePreference; onCycle: () => void; t: (k: string) => string }> = ({
-                                                                                                              theme,
-                                                                                                              onCycle,
-                                                                                                              t
-                                                                                                          }) => {
-    const r = resolveTheme(theme);
-    const ti: Record<ThemePreference, string> = {
-        light: t('settings.theme.light'),
-        dark: t('settings.theme.dark'),
-        system: t('settings.theme.system')
-    };
-    return <button type="button" onClick={onCycle}
-                   className="rounded-lg p-2 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition"
-                   title={`${t('header.theme')}: ${ti[theme]}`}>{theme === 'system' ? <IconMonitor/> : r === 'dark' ?
-        <IconMoon/> : <IconSun/>}</button>;
-};
-
 // ============================================================================
 // SETTINGS (YouTube parity styled)
 // ============================================================================
@@ -1868,8 +1856,8 @@ const App: React.FC = () => {
                                         <td className={`px-4 font-mono ${mt} sticky left-0 z-10 ${sB} whitespace-nowrap`} style={{ paddingTop: tblCellPy, paddingBottom: tblCellPy }}>{i+1}</td>
                                         <td className="px-4 align-top" style={{ paddingTop: tblCellPy, paddingBottom: tblCellPy }}>
                                             {editingId === rec.id ? (
-                                                <div className="flex gap-2">
-                                                    <input value={editingText} onChange={e => setEditingText(e.target.value)} onKeyDown={e => { if (e.key==='Enter') handleUpdate(rec.id, editingText); if (e.key==='Escape') { setEditingId(null); setEditingText(''); } }} autoFocus className={`flex-1 rounded border px-2 py-1 text-sm ${inp} focus:outline-none focus:border-emerald-500`} placeholder="Edit text..." />
+                                                <div className="flex gap-2 items-start">
+                                                    <textarea value={editingText} rows={Math.min(editingText.split('\n').length, 10)} onChange={e => setEditingText(e.target.value)} onKeyDown={e => { if (e.key==='Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); handleUpdate(rec.id, editingText); } if (e.key==='Escape') { setEditingId(null); setEditingText(''); } }} autoFocus className={`flex-1 rounded border px-2 py-1 text-sm ${inp} focus:outline-none focus:border-emerald-500`} placeholder="Edit text..." />
                                                     <button onClick={() => handleUpdate(rec.id, editingText)} disabled={isSyncing || !editingText.trim()} className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs disabled:opacity-50 flex items-center gap-1"><IconCheck/> {t('data.save')}</button>
                                                     <button onClick={() => { setEditingId(null); setEditingText(''); }} className="px-2 py-1 rounded border border-slate-300 dark:border-slate-600 text-xs">{t('data.cancel')}</button>
                                                 </div>

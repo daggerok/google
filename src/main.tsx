@@ -59,6 +59,7 @@
 // @ts-ignore
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
+import { watchPagePanel, watchScrollFade } from './scroll-fade';
 
 // ============================================================================
 // TYPES
@@ -1124,7 +1125,7 @@ const SettingsPanel: React.FC<{
                 <IconDatabase className="shrink-0"/> :
                 <IconSheet className="shrink-0"/>}{t(`settings.tab.${tab}`)}</button>)}</div>
         </div>
-        <div className="px-5 py-4 themed-scroll max-h-[60vh] overflow-y-auto">{c.settingsTab === 'local' ?
+        <div ref={watchScrollFade} className="px-5 py-4 themed-scroll max-h-[60vh] overflow-y-auto">{c.settingsTab === 'local' ?
             <SettingsLocalTab config={c} onClearData={onClearData} isSyncing={isSyncing} t={t}/> :
             <SettingsGoogleTab config={c} isAuthed={isAuthed} email={email} isSyncing={isSyncing} onCfg={gcfg}
                                onConnect={onConnect} onDisconnect={onDisconnect} onAttach={onAttach} onCreate={onCreate}
@@ -1721,7 +1722,7 @@ const App: React.FC = () => {
             <ProgressBar visible={isSyncing} />
             <ToastContainer toasts={toasts} onDismiss={dismissToast} onToggle={toggleDetail} t={t} />
             {/* Sticky Navbar — YouTube parity */}
-            <div className={`sticky top-0 z-30 border-b backdrop-blur-md ${bg} ${bdr}`}>
+            <div ref={watchPagePanel} data-page-fade className={`sticky top-0 z-30 border-b backdrop-blur-md ${bg} ${bdr}`}>
                 <div className="px-4 xl:px-8">
                     <div className="flex flex-col md:flex-row md:items-center gap-2 py-3">
                         {/* Input first (full width on mobile) — unified add/search bar */}
@@ -1771,7 +1772,7 @@ const App: React.FC = () => {
                                         <button onClick={() => setLogs([])} className="text-[10px] px-2 py-0.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700">Clear</button>
                                     </div>
                                     {logs.length > 0 ? (
-                                        <div className={`max-h-[180px] overflow-auto ${scCls} p-1`}>
+                                        <div ref={watchScrollFade} className={`max-h-[180px] overflow-auto ${scCls} p-1`}>
                                             <table className="w-full text-[11px] font-mono">
                                                 <thead>
                                                     <tr className={dark ? 'text-slate-400' : 'text-slate-500'}>

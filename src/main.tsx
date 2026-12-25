@@ -1155,6 +1155,23 @@ const SettingsPanel: React.FC<{
 // APP
 // ============================================================================
 
+// Column head, YouTube parity: sort button and filter. Declared outside App: a component declared inside it is a new type
+// on every render, so React would recreate the filter input and drop the focus after each letter
+const Th: React.FC<{
+    label: string; width?: string; sorted?: 'asc' | 'desc'; value: string; onSort: () => void; onFilter: (value: string) => void;
+    style: React.CSSProperties; idleClass: string; inputClass: string;
+}> = ({label, width, sorted, value, onSort, onFilter, style, idleClass, inputClass}) => (
+    <th className={`px-4 align-top ${width || ''}`} style={style}>
+        <div className="flex flex-col gap-1.5">
+            <button onClick={onSort} title={`Sort by ${label}`} className={`flex items-center gap-1 font-semibold uppercase tracking-wider text-left transition-colors hover:text-emerald-500 ${sorted ? 'text-emerald-500' : idleClass}`}>
+                {label}
+                <span className="text-[10px]">{sorted ? (sorted === 'asc' ? '▲' : '▼') : '↕'}</span>
+            </button>
+            <input type="text" placeholder="Filter..." title={`Filter by ${label}`} value={value} onChange={e => onFilter(e.target.value)} className={`w-full px-2 py-1 text-[10px] rounded border focus:outline-none focus:border-emerald-500 transition-colors ${inputClass}`} />
+        </div>
+    </th>
+);
+
 const REPO_URL = 'https://github.com/daggerok/google';
 
 const App: React.FC = () => {
@@ -1699,20 +1716,17 @@ const App: React.FC = () => {
         return () => document.removeEventListener('keydown', handler);
     }, [inputText, inputMode, reload, log]);
 
-    if (isLoading) return <LoadingOverlay t={t} />;
+    const columnHead = (key: 'text' | 'createdAt') => ({
+        sorted: sortConfig.key === key ? sortConfig.direction : undefined,
+        value: filters[key] || '',
+        onSort: () => requestSort(key),
+        onFilter: (value: string) => handleFilterChange(key, value),
+        style: {fontSize: tblHFs, paddingTop: tblCellPy, paddingBottom: tblCellPy},
+        idleClass: mt,
+        inputClass: inpFilter,
+    });
 
-    // Th component — YouTube parity with sort + filter
-    const Th: React.FC<{ label: string; columnKey: string; width?: string }> = ({ label, columnKey, width }) => (
-        <th className={`px-4 align-top ${width || ''}`} style={{ fontSize: tblHFs, paddingTop: tblCellPy, paddingBottom: tblCellPy }}>
-            <div className="flex flex-col gap-1.5">
-                <button onClick={() => requestSort(columnKey)} title={`Sort by ${label}`} className={`flex items-center gap-1 font-semibold uppercase tracking-wider text-left transition-colors hover:text-emerald-500 ${sortConfig.key === columnKey ? 'text-emerald-500' : mt}`}>
-                    {label}
-                    <span className="text-[10px]">{sortConfig.key === columnKey ? (sortConfig.direction === 'asc' ? '▲' : '▼') : '↕'}</span>
-                </button>
-                <input type="text" placeholder="Filter..." title={`Filter by ${label}`} value={(filters as any)[columnKey] || ''} onChange={e => handleFilterChange(columnKey, e.target.value)} className={`w-full px-2 py-1 text-[10px] rounded border focus:outline-none focus:border-emerald-500 transition-colors ${inpFilter}`} />
-            </div>
-        </th>
-    );
+    if (isLoading) return <LoadingOverlay t={t} />;
 
     return (
         <div className={`flex min-h-screen flex-col transition-colors ${dark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-900'}`}>
@@ -1841,8 +1855,8 @@ const App: React.FC = () => {
                             <thead>
                                 <tr className={dark ? 'text-slate-400' : 'text-slate-500'}>
                                     <th className="px-4 py-3 text-left font-semibold w-12" style={{ fontSize: tblHFs, paddingTop: tblCellPy, paddingBottom: tblCellPy }}>{t('data.col.index')}</th>
-                                    <Th label={t('data.col.text')} columnKey="text" />
-                                    <Th label={t('data.col.created')} columnKey="createdAt" width="w-44" />
+                                    <Th label={t('data.col.text')} {...columnHead('text')} />
+                                    <Th label={t('data.col.created')} width="w-44" {...columnHead('createdAt')} />
                                     <th className="px-4 py-3 text-right font-semibold w-40" style={{ fontSize: tblHFs, paddingTop: tblCellPy, paddingBottom: tblCellPy }}>{t('data.col.actions')}</th>
                                 </tr>
                             </thead>

@@ -176,3 +176,21 @@ describe('GO-3: "Clear all records" clears the storage of its own tab, after a q
         await until('the screen shows the right storage', () => Boolean(trash('a')) === (tab === 'local'));
     });
 });
+
+describe('GO-6: a column filter keeps the focus while typing', () => {
+    test.each(['Text', 'Created'])('%s filter of the desktop table', async column => {
+        await start('local', 'local', {Records: [HEAD]}, ['A', 'B']);
+        await until('rows', () => trash('a'));
+        const input = document.querySelector<HTMLInputElement>(`th input[title="Filter by ${column}"]`)!;
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+        input.focus();
+        for (const value of ['2', '20', '202']) {
+            set.call(input, value);
+            input.dispatchEvent(new Event('input', {bubbles: true}));
+            await pause(15);
+            expect(input.isConnected).toBe(true);
+            expect(document.activeElement).toBe(input);
+            expect(input.value).toBe(value);
+        }
+    });
+});

@@ -158,7 +158,3 @@ Current workflows cover:
 
 - tests, app build and GitHub Pages build on every pull request
 - manual dependency update (`Dependency Updates`): runs the tests and builds, then opens a pull request
-
-## License
-
-MIT

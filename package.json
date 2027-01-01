@@ -30,7 +30,7 @@
   },
   "devDependencies": {
     "@happy-dom/global-registrator": "21.0.4",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "jest": "30.5.2",
     "parcel": "2.16.4",
     "@tailwindcss/postcss": "4.3.5",
